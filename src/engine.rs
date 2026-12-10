@@ -66,6 +66,19 @@ fn tokenize(input: &str) -> Result<Vec<Token>, EvalError> {
             if dots > 1 {
                 return Err(EvalError::InvalidExpression);
             }
+            if i < chars.len() && (chars[i] == 'e' || chars[i] == 'E') {
+                i += 1;
+                if i < chars.len() && (chars[i] == '+' || chars[i] == '-') {
+                    i += 1;
+                }
+                let exponent_start = i;
+                while i < chars.len() && chars[i].is_ascii_digit() {
+                    i += 1;
+                }
+                if exponent_start == i {
+                    return Err(EvalError::InvalidExpression);
+                }
+            }
             let text: String = chars[start..i].iter().collect();
             let number = text
                 .parse::<f64>()
@@ -99,30 +112,8 @@ fn tokenize(input: &str) -> Result<Vec<Token>, EvalError> {
                 Token::Op(Op::Add)
             }
             '-' if expect_value => {
-                // Unary minus is represented as multiplication by -1 in the parser.
+                tokens.push(Token::Op(Op::Subtract));
                 i += 1;
-                if i < chars.len() && chars[i] == '(' {
-                    tokens.push(Token::Number(-1.0));
-                    tokens.push(Token::Op(Op::Multiply));
-                    continue;
-                }
-                let start = i;
-                let mut dots = 0;
-                while i < chars.len() && (chars[i].is_ascii_digit() || chars[i] == '.') {
-                    if chars[i] == '.' {
-                        dots += 1;
-                    }
-                    i += 1;
-                }
-                if start == i || dots > 1 {
-                    return Err(EvalError::InvalidExpression);
-                }
-                let text: String = chars[start..i].iter().collect();
-                let number = text
-                    .parse::<f64>()
-                    .map_err(|_| EvalError::InvalidExpression)?;
-                tokens.push(Token::Number(-number));
-                expect_value = false;
                 continue;
             }
             '-' => {
@@ -196,6 +187,10 @@ impl Parser<'_> {
 
     fn factor(&mut self) -> Result<f64, EvalError> {
         match self.peek().copied() {
+            Some(Token::Op(Op::Subtract)) => {
+                self.position += 1;
+                Ok(-self.factor()?)
+            }
             Some(Token::Number(value)) => {
                 self.position += 1;
                 Ok(value)
@@ -231,6 +226,8 @@ mod tests {
         close(evaluate("2 + 3 * 4").unwrap(), 14.0);
         close(evaluate("(2 + 3) * 4").unwrap(), 20.0);
         close(evaluate("-2 * (3 + 1)").unwrap(), -8.0);
+        close(evaluate("2--3").unwrap(), 5.0);
+        close(evaluate("-1.25e-3 * 4").unwrap(), -0.005);
     }
 
     #[test]

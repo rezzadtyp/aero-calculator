@@ -1,14 +1,13 @@
 use crate::engine::{self, EvalError, Op};
-use eframe::egui;
 
 #[derive(Clone, Debug)]
-struct HistoryEntry {
-    expression: String,
-    result: String,
+pub(crate) struct HistoryEntry {
+    pub(crate) expression: String,
+    pub(crate) result: String,
 }
 
 #[derive(Clone, Debug)]
-enum CalcEvent {
+pub(crate) enum CalcEvent {
     Digit(char),
     Operator(Op),
     Decimal,
@@ -17,14 +16,25 @@ enum CalcEvent {
     Equals,
     Clear,
     Backspace,
+    ClearEntry,
+    Percent,
+    Sqrt,
+    Square,
+    Reciprocal,
     ToggleSign,
+    MemoryClear,
+    MemoryRecall,
+    MemoryStore,
+    MemoryAdd,
+    MemorySubtract,
 }
 
 pub struct CalculatorApp {
-    expression: String,
-    result: String,
-    clear_on_next_input: bool,
-    history: Vec<HistoryEntry>,
+    pub(crate) expression: String,
+    pub(crate) result: String,
+    pub(crate) clear_on_next_input: bool,
+    pub(crate) history: Vec<HistoryEntry>,
+    pub(crate) memory: Option<f64>,
 }
 
 impl Default for CalculatorApp {
@@ -34,12 +44,13 @@ impl Default for CalculatorApp {
             result: "0".to_owned(),
             clear_on_next_input: false,
             history: Vec::new(),
+            memory: None,
         }
     }
 }
 
 impl CalculatorApp {
-    fn handle_event(&mut self, event: CalcEvent) {
+    pub(crate) fn handle_event(&mut self, event: CalcEvent) {
         match event {
             CalcEvent::Clear => {
                 self.expression.clear();
@@ -69,6 +80,10 @@ impl CalculatorApp {
                 self.result = self.expression.clone();
             }
             CalcEvent::Operator(op) => {
+                if self.clear_on_next_input {
+                    self.expression = self.result.clone();
+                    self.clear_on_next_input = false;
+                }
                 if self.expression.is_empty() && op == Op::Subtract {
                     self.expression.push('-');
                 } else if !self.expression.is_empty() {
@@ -94,8 +109,130 @@ impl CalculatorApp {
                 self.expression.push(')');
                 self.refresh_preview();
             }
-            CalcEvent::ToggleSign => self.toggle_sign(),
+            CalcEvent::ClearEntry => self.clear_entry(),
+            CalcEvent::MemoryClear => self.memory = None,
+            CalcEvent::MemoryRecall => {
+                if let Some(value) = self.memory {
+                    self.replace_entry(value);
+                }
+            }
+            CalcEvent::MemoryStore | CalcEvent::MemoryAdd | CalcEvent::MemorySubtract => {
+                if let Some(value) = self.current_value() {
+                    let next = match event {
+                        CalcEvent::MemoryStore => value,
+                        CalcEvent::MemoryAdd => self.memory.unwrap_or(0.0) + value,
+                        _ => self.memory.unwrap_or(0.0) - value,
+                    };
+                    if next.is_finite() {
+                        self.memory = Some(next);
+                    }
+                }
+            }
+            CalcEvent::ToggleSign => {
+                if let Some(value) = self.current_value() {
+                    if value == 0.0 && self.expression.is_empty() {
+                        self.expression.push('-');
+                        self.result = self.expression.clone();
+                    } else {
+                        self.replace_entry(-value);
+                    }
+                }
+            }
+            CalcEvent::Percent | CalcEvent::Sqrt | CalcEvent::Square | CalcEvent::Reciprocal => {
+                if let Some(value) = self.current_value() {
+                    let next = match event {
+                        CalcEvent::Percent => value / 100.0,
+                        CalcEvent::Sqrt => value.sqrt(),
+                        CalcEvent::Square => value * value,
+                        CalcEvent::Reciprocal => 1.0 / value,
+                        _ => unreachable!(),
+                    };
+                    if next.is_finite() {
+                        self.replace_entry(next);
+                    } else {
+                        self.result = "Invalid input".to_owned();
+                    }
+                }
+            }
         }
+    }
+
+    fn entry_start(&self) -> usize {
+        let s = self.expression.as_str();
+        if s.ends_with(')') {
+            let mut depth = 0;
+            for (i, ch) in s.char_indices().rev() {
+                if ch == ')' {
+                    depth += 1;
+                }
+                if ch == '(' {
+                    depth -= 1;
+                    if depth == 0 {
+                        return i;
+                    }
+                }
+            }
+            return 0;
+        }
+        let mut start = s.len();
+        for (i, ch) in s.char_indices().rev() {
+            if ch.is_ascii_digit() || ch == '.' {
+                start = i;
+            } else if (ch == '+' || ch == '-')
+                && i > 0
+                && matches!(s.as_bytes()[i - 1], b'e' | b'E')
+            {
+                start = i;
+            } else if ch == 'e' || ch == 'E' {
+                start = i;
+            } else {
+                break;
+            }
+        }
+        if start > 0 && s.as_bytes()[start - 1] == b'-' {
+            let minus = start - 1;
+            if minus == 0 || s[..minus].ends_with(['+', '-', '*', '/', '×', '÷', '(']) {
+                start = minus;
+            }
+        }
+        start
+    }
+
+    fn current_value(&self) -> Option<f64> {
+        if self.clear_on_next_input {
+            return self.result.parse().ok();
+        }
+        let entry = &self.expression[self.entry_start()..];
+        if entry.is_empty() {
+            return if self.expression.is_empty() {
+                Some(0.0)
+            } else {
+                None
+            };
+        }
+        engine::evaluate(entry).ok()
+    }
+
+    fn replace_entry(&mut self, value: f64) {
+        if self.clear_on_next_input {
+            self.expression.clear();
+            self.clear_on_next_input = false;
+        }
+        let start = self.entry_start();
+        self.expression.truncate(start);
+        self.expression.push_str(&format_number(value));
+        self.refresh_preview();
+    }
+
+    fn clear_entry(&mut self) {
+        if self.clear_on_next_input {
+            self.expression.clear();
+            self.clear_on_next_input = false;
+        } else {
+            let start = self.entry_start();
+            self.expression.truncate(start);
+        }
+        self.refresh_preview();
     }
 
     fn prepare_for_input(&mut self) {
@@ -138,8 +275,6 @@ impl CalculatorApp {
     fn refresh_preview(&mut self) {
         if self.expression.is_empty() {
             self.result = "0".to_owned();
-        } else if let Ok(value) = engine::evaluate(&self.expression) {
-            self.result = format_number(value);
         } else {
             self.result = self.expression.clone();
         }
@@ -156,174 +291,195 @@ impl CalculatorApp {
         self.expression
             .ends_with(['+', '-', '*', '/', '×', '÷', '('])
     }
+}
 
-    fn toggle_sign(&mut self) {
-        self.prepare_for_input();
-        if self.expression.is_empty() {
-            self.expression.push('-');
-        } else if let Some(index) = self
-            .expression
-            .rfind(|ch: char| !ch.is_ascii_digit() && ch != '.')
-        {
-            if self.expression.as_bytes().get(index) == Some(&b'-') {
-                self.expression.remove(index);
-            } else {
-                self.expression.insert(index + 1, '-');
+/// Maps a typed character (or Slint's special-key text) to a calculator event.
+pub(crate) fn key_event(ch: char) -> Option<CalcEvent> {
+    Some(match ch {
+        '0'..='9' => CalcEvent::Digit(ch),
+        '+' => CalcEvent::Operator(Op::Add),
+        '-' => CalcEvent::Operator(Op::Subtract),
+        '*' | 'x' | 'X' => CalcEvent::Operator(Op::Multiply),
+        '/' => CalcEvent::Operator(Op::Divide),
+        '.' | ',' => CalcEvent::Decimal,
+        '(' => CalcEvent::OpenParen,
+        ')' => CalcEvent::CloseParen,
+        '%' => CalcEvent::Percent,
+        '=' | '\n' | '\r' => CalcEvent::Equals,
+        '\u{8}' => CalcEvent::Backspace,
+        '\u{1b}' => CalcEvent::Clear,
+        '\u{7f}' => CalcEvent::ClearEntry,
+        _ => return None,
+    })
+}
+
+/// Maps the action names used by the keypad in `ui/calculator.slint`.
+pub(crate) fn action_event(action: &str) -> Option<CalcEvent> {
+    Some(match action {
+        "MC" => CalcEvent::MemoryClear,
+        "MR" => CalcEvent::MemoryRecall,
+        "MS" => CalcEvent::MemoryStore,
+        "M+" => CalcEvent::MemoryAdd,
+        "M-" => CalcEvent::MemorySubtract,
+        "C" => CalcEvent::Clear,
+        "CE" => CalcEvent::ClearEntry,
+        "back" => CalcEvent::Backspace,
+        "sqrt" => CalcEvent::Sqrt,
+        "sq" => CalcEvent::Square,
+        "inv" => CalcEvent::Reciprocal,
+        "neg" => CalcEvent::ToggleSign,
+        _ => {
+            let mut chars = action.chars();
+            let ch = chars.next()?;
+            if chars.next().is_some() {
+                return None;
             }
-        } else if self.expression.starts_with('-') {
-            self.expression.remove(0);
-        } else {
-            self.expression.insert(0, '-');
+            return key_event(ch);
         }
-        self.refresh_preview();
-    }
+    })
+}
 
-    fn handle_keyboard(&mut self, ctx: &egui::Context) {
-        let events = ctx.input(|input| input.events.clone());
-        for event in events {
-            if let egui::Event::Text(text) = event {
-                for ch in text.chars() {
-                    match ch {
-                        '0'..='9' => self.handle_event(CalcEvent::Digit(ch)),
-                        '+' => self.handle_event(CalcEvent::Operator(Op::Add)),
-                        '-' => self.handle_event(CalcEvent::Operator(Op::Subtract)),
-                        '*' | 'x' | 'X' => self.handle_event(CalcEvent::Operator(Op::Multiply)),
-                        '/' => self.handle_event(CalcEvent::Operator(Op::Divide)),
-                        '.' => self.handle_event(CalcEvent::Decimal),
-                        '(' => self.handle_event(CalcEvent::OpenParen),
-                        ')' => self.handle_event(CalcEvent::CloseParen),
-                        '=' => self.handle_event(CalcEvent::Equals),
-                        _ => {}
-                    }
-                }
-            } else if let egui::Event::Key {
-                key,
-                pressed: true,
-                repeat: false,
-                ..
-            } = event
-            {
-                match key {
-                    egui::Key::Enter => self.handle_event(CalcEvent::Equals),
-                    egui::Key::Backspace => self.handle_event(CalcEvent::Backspace),
-                    egui::Key::Escape => self.handle_event(CalcEvent::Clear),
-                    _ => {}
-                }
+/// Adds thousands separators to every number in the text, e.g. "2006.09" → "2,006.09".
+pub(crate) fn group_thousands(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 4);
+    let mut digits = String::new();
+    let mut in_fraction = false;
+    let mut prev = ' ';
+    let flush = |digits: &mut String, out: &mut String| {
+        let len = digits.len();
+        for (i, ch) in digits.chars().enumerate() {
+            if i > 0 && (len - i) % 3 == 0 {
+                out.push(',');
             }
+            out.push(ch);
         }
+        digits.clear();
+    };
+    for ch in text.chars() {
+        if ch.is_ascii_digit() && !in_fraction {
+            digits.push(ch);
+            continue;
+        }
+        flush(&mut digits, &mut out);
+        // Fractions and scientific-notation exponents are never grouped.
+        let exponent_sign = prev == 'e' && (ch == '+' || ch == '-');
+        if ch == '.' || ch == 'e' {
+            in_fraction = true;
+        } else if !ch.is_ascii_digit() && !exponent_sign {
+            in_fraction = false;
+        }
+        prev = ch;
+        out.push(ch);
+    }
+    flush(&mut digits, &mut out);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chains_after_equals() {
+        let mut app = CalculatorApp::default();
+        for event in [
+            CalcEvent::Digit('9'),
+            CalcEvent::Operator(Op::Add),
+            CalcEvent::Digit('3'),
+            CalcEvent::Equals,
+        ] {
+            app.handle_event(event);
+        }
+        assert_eq!(app.result, "12");
+        app.handle_event(CalcEvent::Operator(Op::Multiply));
+        app.handle_event(CalcEvent::Digit('2'));
+        app.handle_event(CalcEvent::Equals);
+        assert_eq!(app.result, "24");
     }
 
-    fn button(&mut self, ui: &mut egui::Ui, label: &str, event: CalcEvent) {
-        if ui
-            .add_sized([ui.available_width(), 42.0], egui::Button::new(label))
-            .clicked()
-        {
-            self.handle_event(event);
-        }
+    #[test]
+    fn memory_and_unary_actions() {
+        let mut app = CalculatorApp::default();
+        app.handle_event(CalcEvent::Digit('9'));
+        app.handle_event(CalcEvent::MemoryStore);
+        app.handle_event(CalcEvent::Sqrt);
+        assert_eq!(app.result, "3");
+        app.handle_event(CalcEvent::MemoryAdd);
+        assert_eq!(app.memory, Some(12.0));
+        app.handle_event(CalcEvent::Clear);
+        app.handle_event(CalcEvent::MemoryRecall);
+        assert_eq!(app.result, "12");
+        app.handle_event(CalcEvent::Percent);
+        assert_eq!(app.result, "0.12");
+        app.handle_event(CalcEvent::MemoryClear);
+        assert_eq!(app.memory, None);
     }
 
-    fn keypad(&mut self, ui: &mut egui::Ui) {
-        let rows: [[(&str, CalcEvent); 4]; 5] = [
-            [
-                ("C", CalcEvent::Clear),
-                ("⌫", CalcEvent::Backspace),
-                ("(", CalcEvent::OpenParen),
-                (")", CalcEvent::CloseParen),
-            ],
-            [
-                ("7", CalcEvent::Digit('7')),
-                ("8", CalcEvent::Digit('8')),
-                ("9", CalcEvent::Digit('9')),
-                ("÷", CalcEvent::Operator(Op::Divide)),
-            ],
-            [
-                ("4", CalcEvent::Digit('4')),
-                ("5", CalcEvent::Digit('5')),
-                ("6", CalcEvent::Digit('6')),
-                ("×", CalcEvent::Operator(Op::Multiply)),
-            ],
-            [
-                ("1", CalcEvent::Digit('1')),
-                ("2", CalcEvent::Digit('2')),
-                ("3", CalcEvent::Digit('3')),
-                ("−", CalcEvent::Operator(Op::Subtract)),
-            ],
-            [
-                ("±", CalcEvent::ToggleSign),
-                ("0", CalcEvent::Digit('0')),
-                (".", CalcEvent::Decimal),
-                ("+", CalcEvent::Operator(Op::Add)),
-            ],
-        ];
-        egui::Grid::new("calculator_keypad")
-            .spacing([6.0, 6.0])
-            .show(ui, |ui| {
-                for row in rows {
-                    for (label, event) in row {
-                        self.button(ui, label, event);
-                    }
-                    ui.end_row();
-                }
-            });
-        if ui
-            .add_sized([ui.available_width(), 42.0], egui::Button::new("="))
-            .clicked()
-        {
-            self.handle_event(CalcEvent::Equals);
+    #[test]
+    fn waits_for_equals_before_showing_answer() {
+        let mut app = CalculatorApp::default();
+        for event in [
+            CalcEvent::Digit('2'),
+            CalcEvent::Operator(Op::Add),
+            CalcEvent::Digit('3'),
+        ] {
+            app.handle_event(event);
         }
+        assert_eq!(app.result, "2+3");
+        app.handle_event(CalcEvent::Equals);
+        assert_eq!(app.result, "5");
+    }
+
+    #[test]
+    fn negates_and_inverts_entry() {
+        let mut app = CalculatorApp::default();
+        for action in ["9", "-", "4", "neg", "="] {
+            app.handle_event(action_event(action).unwrap());
+        }
+        assert_eq!(app.result, "13");
+        for action in ["C", "4", "inv"] {
+            app.handle_event(action_event(action).unwrap());
+        }
+        assert_eq!(app.result, "0.25");
+    }
+
+    #[test]
+    fn groups_thousands_for_display() {
+        assert_eq!(group_thousands("2006.09"), "2,006.09");
+        assert_eq!(group_thousands("1234567×89"), "1,234,567×89");
+        assert_eq!(group_thousands("0.123456"), "0.123456");
+        assert_eq!(group_thousands("-1000"), "-1,000");
+        assert_eq!(group_thousands("1.5e+12345"), "1.5e+12345");
+    }
+
+    #[test]
+    fn maps_keypad_actions() {
+        let mut app = CalculatorApp::default();
+        for action in ["1", "2", "back", "3", "*", "4", "="] {
+            app.handle_event(action_event(action).unwrap());
+        }
+        assert_eq!(app.result, "52");
+        assert!(action_event("nope").is_none());
+    }
+
+    #[test]
+    fn clear_entry_keeps_prior_expression() {
+        let mut app = CalculatorApp::default();
+        for event in [
+            CalcEvent::Digit('2'),
+            CalcEvent::Operator(Op::Add),
+            CalcEvent::Digit('4'),
+            CalcEvent::ClearEntry,
+            CalcEvent::Digit('3'),
+            CalcEvent::Equals,
+        ] {
+            app.handle_event(event);
+        }
+        assert_eq!(app.result, "5");
     }
 }
 
-impl eframe::App for CalculatorApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.handle_keyboard(ctx);
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.heading("Calculator");
-            ui.add_space(8.0);
-            ui.label(
-                egui::RichText::new(if self.expression.is_empty() {
-                    " "
-                } else {
-                    &self.expression
-                })
-                .size(18.0)
-                .color(ui.visuals().weak_text_color()),
-            );
-            ui.label(egui::RichText::new(&self.result).size(32.0).strong());
-            ui.add_space(12.0);
-            self.keypad(ui);
-
-            if !self.history.is_empty() {
-                ui.add_space(16.0);
-                ui.separator();
-                ui.label("Recent calculations");
-                egui::ScrollArea::vertical()
-                    .max_height(140.0)
-                    .show(ui, |ui| {
-                        let mut selected = None;
-                        for (index, entry) in self.history.iter().enumerate() {
-                            if ui
-                                .selectable_label(
-                                    false,
-                                    format!("{} = {}", entry.expression, entry.result),
-                                )
-                                .clicked()
-                            {
-                                selected = Some(index);
-                            }
-                        }
-                        if let Some(index) = selected {
-                            self.expression = self.history[index].expression.clone();
-                            self.result = self.history[index].result.clone();
-                            self.clear_on_next_input = false;
-                        }
-                    });
-            }
-        });
-    }
-}
-
-fn format_number(value: f64) -> String {
+pub(crate) fn format_number(value: f64) -> String {
     if value == 0.0 {
         return "0".to_owned();
     }
