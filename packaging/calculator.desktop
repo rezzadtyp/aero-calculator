@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Calculator
+GenericName=Calculator
+Comment=Glossy Aero-style calculator
+Exec=calculator
+Icon=calculator-aero
+Terminal=false
+Categories=Utility;Calculator;
+Keywords=calc;math;arithmetic;
+StartupWMClass=calculator
